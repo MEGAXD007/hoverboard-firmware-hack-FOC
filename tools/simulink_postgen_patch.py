@@ -61,16 +61,16 @@ def _patch_header(text: str) -> tuple[str, list[str]]:
     # Ensure generated header can resolve mcu_model regardless of include order.
     guarded_include = f"#ifndef mcu_model{newline}#include \"config.h\"{newline}#endif"
     if guarded_include not in text:
+        # Locate the include block. New-style "portable word sizes" codegen
+        # emits <stdbool.h>/<stdint.h>; older codegen emitted "rtwtypes.h".
         include_block_re = re.compile(
-            r"(#ifndef\s+BLDC_controller_COMMON_INCLUDES_\s*\r?\n"
-            r"#define\s+BLDC_controller_COMMON_INCLUDES_\s*\r?\n"
-            r"#include\s+\"rtwtypes\.h\"\s*\r?\n)",
+            r"(?:#include\s+<stdint\.h>\s*\r?\n|#include\s+\"rtwtypes\.h\"\s*\r?\n)",
             flags=re.MULTILINE,
         )
         m_inc = include_block_re.search(text)
         if not m_inc:
-            raise RuntimeError("Could not find BLDC_controller_COMMON_INCLUDES_ block in BLDC_controller.h")
-        text = text[: m_inc.end(1)] + guarded_include + newline + text[m_inc.end(1) :]
+            raise RuntimeError("Could not find the include block in BLDC_controller.h")
+        text = text[: m_inc.end()] + guarded_include + newline + text[m_inc.end() :]
         details.append("added guarded include for config.h (mcu_model)")
 
     # Ensure RT_MODEL has defaultParam pointer
@@ -166,6 +166,65 @@ def _patch_param_access(text: str) -> tuple[str, list[str]]:
     return new_text, details
 
 
+def _forward_rtp_argument(
+    text: str, func: str, anchor: str, insert_after: bool = False
+) -> tuple[str, int]:
+    """Pass rtP to every call of `func` containing `anchor`.
+
+    Anchoring on the function name plus one stable argument (or the trailing
+    dwork pointer) keeps this stable when Simulink renumbers intermediate
+    signals between generations. `func_Init(...)` calls are not matched.
+    """
+    pattern = re.compile(rf"(?<![\w]){re.escape(func)}\((?:[^()]|\([^()]*\))*\);")
+    count = 0
+
+    def _repl(match: re.Match) -> str:
+        nonlocal count
+        block = match.group(0)
+        if anchor not in block or re.search(r"\brtP\s*,", block):
+            return block
+        count += 1
+        replacement = f"{anchor} rtP," if insert_after else f"rtP, {anchor}"
+        return block.replace(anchor, replacement, 1)
+
+    return pattern.sub(_repl, text), count
+
+
+def _add_rtp_to_foc(text: str) -> tuple[str, list[str]]:
+    """Insert `const P *rtP` into FOC()'s parameter list, after the last input.
+
+    Anchoring on the parameter span (rather than a regex spanning the whole
+    signature) keeps this working when the generator adds or reorders
+    arguments, and makes the patch idempotent.
+    """
+    details: list[str] = []
+    for kind, opener in (
+        ("prototype", r"extern\s+void\s+FOC\("),
+        ("definition", r"(?m)^void\s+FOC\("),
+    ):
+        m = re.search(opener, text)
+        if not m:
+            continue
+        start = m.end()
+        end = text.find(")", start)
+        if end == -1:
+            continue
+        params = text[start:end]
+        if re.search(r"const\s+P\s*\*\s*rtP", params):
+            continue
+        anchor = "rtu_b_cruiseCtrlEna,"
+        idx = params.find(anchor)
+        if idx == -1:
+            raise RuntimeError(
+                f"FOC() {kind}: could not find '{anchor}' in the parameter list"
+            )
+        cut = idx + len(anchor)
+        params = params[:cut] + " const P *rtP," + params[cut:]
+        text = text[:start] + params + text[end:]
+        details.append(f"updated FOC() {kind} to accept rtP")
+    return text, details
+
+
 def _patch_generated_rtP_plumbing(text: str) -> tuple[str, list[str]]:
     details: list[str] = []
 
@@ -203,16 +262,6 @@ def _patch_generated_rtP_plumbing(text: str) -> tuple[str, list[str]]:
             r"(int16_T\s+PI_clamp_fixdtFF_c\([\s\S]*?rtu_FeedForward,\s*)(?:const\s+P\s*\*\s*rtP,\s*)?(DW_PI_clamp_fixdtFF_k\s*\*localDW\)\s*\{)",
             r"\1const P *rtP, \2",
         ),
-        (
-            "updated FOC() prototype to accept rtP",
-            r"(extern\s+void\s+FOC\([\s\S]*?rtu_b_cruiseCtrlEna,\s*)(?:const\s+P\s*\*\s*rtP,\s*)?(int16_T\s*\*rty_Vq,\s*int16_T\s*\*rty_Vd,\s*DW_FOC[\s\S]*?localDW\);)",
-            r"\1const P *rtP, \2",
-        ),
-        (
-            "updated FOC() definition to accept rtP",
-            r"(void\s+FOC\([\s\S]*?rtu_b_cruiseCtrlEna,\s*)(?:const\s+P\s*\*\s*rtP,\s*)?(int16_T\s*\*rty_Vq,\s*int16_T\s*\*rty_Vd,[\s\S]*?DW_FOC\s*\*localDW\)\s*\{)",
-            r"\1const P *rtP, \2",
-        ),
     ]
 
     for detail, pattern, replacement in patterns:
@@ -221,43 +270,43 @@ def _patch_generated_rtP_plumbing(text: str) -> tuple[str, list[str]]:
             text = new_text
             details.append(detail)
 
-    new_text, count = re.subn(
-        r"(rtu_b_cruiseCtrlEna,\s*)(?:const\s+P\s*\*\s*rtP,\s*)?(int16_T\s*\*rty_Vq,\s*int16_T\s*\*rty_Vd,\s*DW_FOC\s*\*localDW)",
-        r"\1const P *rtP, \2",
-        text,
-        flags=re.MULTILINE,
-    )
-    if count:
-        text = new_text
-        details.append(f"normalized FOC() parameter list(s) to include rtP ({count})")
+    text, foc_details = _add_rtp_to_foc(text)
+    details += foc_details
 
-    call_patterns: list[tuple[str, str, str]] = [
+    # Only helpers whose body actually reads a tunable parameter need the
+    # parameter struct forwarded; PI_clamp_fixdtFF()/_c() take every parameter
+    # as an explicit argument, so they must be left alone.
+    call_targets: list[tuple[str, str, str, bool]] = [
         (
             "updated F03_Control_Mode_Manager() call site(s) to forward rtP",
-            r"(&(?:rtb|rtDW->)Saturation,\s*)(?:rtP,\s*)?(&rtDW->F03_Control_Mode_Manager_f\))",
-            r"\1rtP, \2",
-        ),
-        (
-            "updated PI_clamp_fixdtFF_c() call site(s) to forward rtP",
-            r"(rtu_VqFinPrev,\s*rtb_Divide1_g,\s*rtb_Switch4_idx_1,\s*0,\s*rtb_Switch4_idx_0,\s*)(?:rtP,\s*)?(&localDW->PI_clamp_fixdtFF_ci\))",
-            r"\1rtP, \2",
-        ),
-        (
-            "updated PI_clamp_fixdtFF() call site(s) to forward rtP",
-            r"(rtu_Vd_max,\s*rtu_Vd_min,\s*0,\s*rtb_Divide1_g,\s*)(?:rtP,\s*)?(&localDW->PI_clamp_fixdtFF_a\))",
-            r"\1rtP, \2",
+            "F03_Control_Mode_Manager",
+            "&rtDW->F03_Control_Mode_Manager_f)",
+            False,
         ),
         (
             "updated FOC() call site(s) to forward rtP",
-            r"(rtDW->UnitDelay4_DSTATE_a,\s*rtP->b_cruiseCtrlEna,\s*)(?:rtP,\s*)?(&rtDW->Merge,\s*&rtDW->[A-Za-z0-9_]+,\s*&rtDW->FOC_h\))",
-            r"\1rtP, \2",
+            "FOC",
+            "rtP->b_cruiseCtrlEna,",
+            True,
         ),
     ]
 
-    for detail, pattern, replacement in call_patterns:
-        new_text, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
+    # Heal: earlier revisions of this patcher placed the rtP argument after
+    # rty_Vd (right before &rtDW->FOC_h). Remove it so the corrected insertion
+    # above (after rtu_b_cruiseCtrlEna) is the only one.
+    cleaned_text, n_fix = re.subn(
+        r"(&rtDW->VariantMergeForOutportVq_Trq,\s*)rtP,\s*(&rtDW->FOC_h\))",
+        r"\1\2",
+        text,
+        flags=re.MULTILINE,
+    )
+    if n_fix:
+        text = cleaned_text
+        details.append(f"removed mis-placed FOC() rtP argument(s) ({n_fix})")
+
+    for detail, func, anchor, insert_after in call_targets:
+        text, count = _forward_rtp_argument(text, func, anchor, insert_after)
         if count:
-            text = new_text
             details.append(f"{detail} ({count})")
 
     missing_rtP_calls: list[str] = []
@@ -270,14 +319,14 @@ def _patch_generated_rtP_plumbing(text: str) -> tuple[str, list[str]]:
         if not _is_call_site(match.start()):
             continue
         block = match.group(0)
-        if ", rtP," not in block:
+        if re.search(r"\brtP\s*,", block) is None:
             missing_rtP_calls.append(block)
 
     for match in re.finditer(r"FOC\([\s\S]*?\);", text):
         if not _is_call_site(match.start()):
             continue
         block = match.group(0)
-        if ", rtP," not in block:
+        if re.search(r"\brtP\s*,", block) is None:
             missing_rtP_calls.append(block)
 
     if missing_rtP_calls:
@@ -319,9 +368,9 @@ def patch_file(path: Path) -> FileEdit:
         details += d
 
     elif path.name == "BLDC_controller.c":
-        text, d = _ensure_local_param_ptr(text, "BLDC_controller_initialize")
-        details += d
         text, d = _ensure_local_param_ptr(text, "BLDC_controller_step")
+        details += d
+        text, d = _ensure_local_param_ptr(text, "BLDC_controller_initialize")
         details += d
         text, d = _patch_param_access(text)
         details += d
