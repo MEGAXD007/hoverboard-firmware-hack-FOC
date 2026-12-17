@@ -87,7 +87,7 @@
 #define BAT_CALIB_REAL_VOLTAGE  3970      // input voltage measured by multimeter (multiplied by 100). In this case 43.00 V * 100 = 4300
 #define BAT_CALIB_ADC           1492      // adc-value measured by mainboard (value nr 5 on UART debug output)
 #define BAT_CALIB_SCALAR        (uint16_t)BAT_CALIB_REAL_VOLTAGE / BAT_CALIB_ADC // Integer calibration scalar used in ISR battery conversion
-#define BAT_CELLS               10       // battery number of cells. Normal Hoverboard battery: 10s = 36V nominal, 42V full charge. For 36V battery use 10, for 24V use 6, for 48V use 13 etc.
+#define BAT_CELLS               6       // battery number of cells. Normal Hoverboard battery: 10s = 36V nominal, 42V full charge. For 36V battery use 10, for 24V use 6, for 48V use 13 etc.
 #define BAT_LVL2_ENABLE         0         // to beep or not to beep, 1 or 0
 #define BAT_LVL1_ENABLE         0         // to beep or not to beep, 1 or 0
 #define BAT_DEAD_ENABLE         1         // to poweroff or not to poweroff, 1 or 0
@@ -734,7 +734,7 @@
 //#define EXTBRK_USE_CH4            // PA3
 #endif
 
-#define BAT_CELLS               6      // 6S -> 24 V hoverboard battery
+#define BAT_CELLS               10      // 6S -> 24 V hoverboard battery
 #define CFG_MOTOR_KT            0.6f   // [Nm/A] 9.549/Kv ; Kv=16 rpm/V (15-17 -> 0.56..0.64)
 #define CFG_SPEED_WINDOW        16     // speed averaging window [samples]; 8 makes cf_speedgain clip the fixdt(0,16,16) field
 #undef  N_POLE_PAIRS
@@ -764,7 +764,7 @@
 #if defined (INTBRK_L_EN) || defined (EXTBRK_EN)
 
  //#define BRK_VOLTAGE_RAMP_ENABLED          // Uncomment to enable voltage-based brake resistor fallback ramp (EXPERIMENTAL, USE WITH CAUTION!)(BRAKE COULD GET VERY HOT AND DAMAGE IF VOLTAGE NOT PROPERLY TUNED!)
-  #define BRAKE_RESISTANCE 10800                // [Ohm]3ohm X100 Value of the braking resistor. Set it to your own brake resistor resistance, increase the resistance here a bit for example I use 2.2ohm but I set to 3ohm here to be safe. 
+  #define BRAKE_RESISTANCE 1080                // [Ohm]3ohm X100 Value of the braking resistor. Set it to your own brake resistor resistance, increase the resistance here a bit for example I use 2.2ohm but I set to 3ohm here to be safe. 
   #define BRKRESACT_SENS    40 / 20           //[A]40mA  Brake resistor activation sensitivity. Set same as MAX_REGEN_CURRENT if using battery. If using psu set low enough to not trip reverse current protection.
   #define MAX_REGEN_CURRENT 0 / 20            // [A]0mA  Maximum regenerative current that can be dissipated in the PSU or BATTERY. Set in 20mA steps 0, 20, 40, 60, 80, 100 etc. Set 0 for PSU!
  //#define BRK_OVERVOLTAGE_RAMP_START (BAT_CELLS * 429) // [V*100] Voltage fallback starts adding brake duty (default 4.30 V/cell) (EXPERIMENTAL, NEEDS FINE TUNING!)
@@ -773,7 +773,7 @@
 #endif  
 #define  ENCODER_IC_FILTER       6
 #ifdef ENCODER_X
-#define ENCODER_CPR              8192                 //Enter your ENCODER CPR here
+#define ENCODER_CPR              65536                 //Enter your ENCODER CPR here
 #define ENCODER_X_PPR            (ENCODER_CPR+1)/4     // Pulses per revolution
 #define ALIGNMENT_X_POWER        1638      // [-] Voltage used for sensor alignment. [-16000, 16000]
 #endif
